@@ -1,15 +1,975 @@
 <!DOCTYPE html>
-<html lang="zh-HK">
+<html lang="zh-TW">
 <head>
     <meta charset="UTF-8">
-    <title>網絡攻擊模擬遊戲 - 中間人攻擊</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>左右互搏 AR 挑戰</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- MediaPipe 函式庫 -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
     <style>
-        body { margin: 0; padding: 0; background: #f4e4bc; }
-        canvas { display: block; margin: 0 auto; }
+        body { margin: 0; overflow: hidden; background-color: #111; touch-action: none; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        canvas { display: block; width: 100vw; height: 100vh; object-fit: cover; }
+        .hidden { display: none !important; }
+        .glass-panel {
+            background: rgba(255, 255, 255, 0.1);
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            border-radius: 1rem;
+        }
+        /* 讓視訊隱藏，我們只用 Canvas 來繪製反轉後的畫面 */
+        #input_video { display: none; }
+        .splash-font { font-family: 'Times New Roman', Times, serif; letter-spacing: 0.3em; }
     </style>
 </head>
-<body>
-    <script src="phaser.min.js"></script>
-    <script type="module" src="main.js"></script>
+<body class="text-white">
+
+    <!-- 開屏動畫 (Splash Screen) -->
+    <div id="splash-screen" class="fixed inset-0 z-[100] flex items-center justify-center bg-black transition-opacity duration-1000">
+        <h1 class="text-6xl md:text-8xl font-bold text-transparent bg-clip-text bg-gradient-to-b from-gray-200 via-white to-gray-400 animate-pulse splash-font tracking-widest drop-shadow-2xl">
+            67 GAME
+        </h1>
+    </div>
+
+    <!-- AR 畫布 -->
+    <video id="input_video" autoplay playsinline></video>
+    <canvas id="output_canvas"></canvas>
+
+    <!-- UI 覆蓋層 -->
+    <div id="ui-layer" class="absolute inset-0 pointer-events-none flex flex-col items-center justify-center">
+        
+        <!-- 頂部資訊列 (遊戲中顯示) -->
+        <div id="hud" class="absolute top-0 left-0 w-full p-6 flex justify-between items-start hidden pointer-events-auto">
+            <div class="glass-panel px-6 py-3">
+                <p class="text-gray-300 text-sm font-bold tracking-wider">分數 SCORE</p>
+                <p id="score-display" class="text-5xl font-black text-yellow-400">0</p>
+            </div>
+            <div class="glass-panel px-4 py-2 text-right min-w-[120px]">
+                <p class="text-gray-300 text-xs font-bold mb-1 tracking-wider">👑 67 龍虎榜</p>
+                <p class="text-sm text-yellow-400 font-bold">1st: <span id="rank-1">0</span></p>
+                <p class="text-sm text-gray-300 font-semibold">2nd: <span id="rank-2">0</span></p>
+                <p class="text-sm text-orange-400 font-semibold">3rd: <span id="rank-3">0</span></p>
+            </div>
+        </div>
+
+        <!-- 主選單 -->
+        <div id="menu" class="glass-panel p-8 md:p-12 text-center pointer-events-auto max-w-md w-[90%] transition-opacity duration-300">
+            <h1 class="text-4xl md:text-5xl font-black mb-2 text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-emerald-400">
+                左右互搏 AR
+            </h1>
+            <p class="text-sm md:text-base text-gray-300 mb-8 font-medium">
+                利用視訊鏡頭追蹤雙手。<br>
+                <span class="text-yellow-400 font-bold">用力將球往上擊，球的中心向上越過虛線即可得分！</span><br>
+                <span class="text-pink-400 font-bold text-xs">⭐ 秘技：讓球撞牆反彈後擊打過線可觸發暴擊 ⭐</span><br>
+                分數越高，球的速度會越快！
+            </p>
+            <button id="start-btn" class="w-full bg-gradient-to-r from-blue-500 to-blue-600 hover:from-blue-400 hover:to-blue-500 text-white font-bold py-4 px-8 rounded-full shadow-lg transform transition hover:scale-105 active:scale-95 text-xl">
+                允許相機並開始
+            </button>
+        </div>
+
+        <!-- 載入中 -->
+        <div id="loading" class="hidden glass-panel p-8 text-center pointer-events-auto animate-pulse">
+            <div class="w-12 h-12 border-4 border-blue-500 border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
+            <h2 class="text-xl font-bold">載入 AR 模型中...</h2>
+            <p class="text-sm text-gray-400 mt-2">請確保您的相機已開啟且光線充足</p>
+        </div>
+
+        <!-- 遊戲結束 -->
+        <div id="gameover" class="hidden glass-panel p-10 text-center pointer-events-auto">
+            <h2 class="text-4xl font-black text-red-500 mb-2">GAME OVER</h2>
+            <p class="text-gray-300 mb-6">球掉落了！</p>
+            <div class="bg-black bg-opacity-50 rounded-lg p-4 mb-8">
+                <p class="text-sm text-gray-400">本次得分</p>
+                <p id="final-score" class="text-6xl font-black text-yellow-400">0</p>
+            </div>
+            <button id="restart-btn" class="w-full bg-gradient-to-r from-emerald-500 to-emerald-600 hover:from-emerald-400 hover:to-emerald-500 text-white font-bold py-4 px-8 rounded-full shadow-lg transform transition hover:scale-105 active:scale-95 text-xl">
+                再挑戰一次
+            </button>
+        </div>
+
+    </div>
+
+    <script>
+        const videoElement = document.getElementById('input_video');
+        const canvasElement = document.getElementById('output_canvas');
+        const canvasCtx = canvasElement.getContext('2d');
+        
+        // UI 元素
+        const menuUI = document.getElementById('menu');
+        const loadingUI = document.getElementById('loading');
+        const gameoverUI = document.getElementById('gameover');
+        const hudUI = document.getElementById('hud');
+        const scoreDisplay = document.getElementById('score-display');
+        const bestScoreDisplay = document.getElementById('best-score-display');
+        const finalScoreDisplay = document.getElementById('final-score');
+
+        // 遊戲狀態
+        let gameState = 'MENU'; // MENU, PLAYING, GAMEOVER
+        let isModelLoaded = false;
+        let isSplashActive = false; // 追蹤開屏動畫是否正在播放
+        
+        // 遊戲數據
+        let score = 0;
+        let highScores = JSON.parse(localStorage.getItem('arJugglingHighScores')) || [0, 0, 0];
+        
+        // 兼容舊版單一最高分數據
+        let oldBest = localStorage.getItem('arJugglingBestScore');
+        if (oldBest && highScores[0] === 0) {
+            highScores[0] = parseInt(oldBest, 10);
+            localStorage.setItem('arJugglingHighScores', JSON.stringify(highScores));
+        }
+
+        function updateLeaderboardUI() {
+            document.getElementById('rank-1').innerText = highScores[0] || 0;
+            document.getElementById('rank-2').innerText = highScores[1] || 0;
+            document.getElementById('rank-3').innerText = highScores[2] || 0;
+        }
+        updateLeaderboardUI();
+        
+        let hasTriggered67 = false; // 新增：是否已觸發67分特效
+
+        // 球的陣列 (支援多顆球)
+        let balls = [];
+        
+        // 移除固定的重力，改用變數以隨難度增加
+        let currentGravity = 0.4;
+        let terminalVelocity = 20;
+        
+        // 得分線的 Y 座標
+        let targetHeightY = 0;
+
+        // 粒子特效與浮動文字
+        let particles = [];
+        let floatingTexts = [];
+        let flashAlpha = 0; // 新增：全螢幕閃光特效
+
+        // Web Audio API 音效引擎
+        let audioCtx = null;
+
+        function initAudio() {
+            if (!audioCtx) {
+                audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            }
+            if (audioCtx.state === 'suspended') {
+                audioCtx.resume();
+            }
+        }
+
+        // 0. Kuro Game 風格震撼開場音效 (極低頻 Boom + 科幻滑音 + 空靈餘音)
+        function playSplashIntroSound() {
+            if (!audioCtx) return;
+            const now = audioCtx.currentTime;
+
+            // --- 聲部 1：重低音衝擊波 (Sub-bass Boom) ---
+            const subOsc = audioCtx.createOscillator();
+            const subGain = audioCtx.createGain();
+            
+            subOsc.type = 'triangle';
+            subOsc.frequency.setValueAtTime(110, now);
+            // 快速向下俯衝，產生強大的重低音壓迫感
+            subOsc.frequency.exponentialRampToValueAtTime(25, now + 1.2);
+            
+            subGain.gain.setValueAtTime(0.001, now);
+            subGain.gain.exponentialRampToValueAtTime(0.7, now + 0.1); // 快速起音 (Attack)
+            subGain.gain.exponentialRampToValueAtTime(0.001, now + 2.0); // 漫長衰減 (Decay)
+
+            subOsc.connect(subGain);
+            subGain.connect(audioCtx.destination);
+            subOsc.start(now);
+            subOsc.stop(now + 2.0);
+
+            // --- 聲部 2：科幻感鋸齒掃頻 (Sci-fi Metallic Sweep) ---
+            const sweepOsc = audioCtx.createOscillator();
+            const sweepGain = audioCtx.createGain();
+            const filter = audioCtx.createBiquadFilter();
+
+            sweepOsc.type = 'sawtooth';
+            
+            // 低通濾波器，讓鋸齒波聽起來像厚重的合成器
+            filter.type = 'lowpass';
+            filter.frequency.setValueAtTime(1500, now);
+            filter.frequency.exponentialRampToValueAtTime(100, now + 1.5);
+            filter.Q.setValueAtTime(8, now); // 高共鳴 (Resonance)
+
+            // 音頻從 1200Hz 快速滑落至 280Hz
+            sweepOsc.frequency.setValueAtTime(1200, now);
+            sweepOsc.frequency.exponentialRampToValueAtTime(280, now + 1.0);
+
+            sweepGain.gain.setValueAtTime(0.001, now);
+            sweepGain.gain.linearRampToValueAtTime(0.25, now + 0.2); // 漸強
+            sweepGain.gain.exponentialRampToValueAtTime(0.001, now + 1.5);
+
+            sweepOsc.connect(filter);
+            filter.connect(sweepGain);
+            sweepGain.connect(audioCtx.destination);
+            sweepOsc.start(now);
+            sweepOsc.stop(now + 1.5);
+
+            // --- 聲部 3：高頻繁星閃爍 (High-pitched Shimmer) ---
+            setTimeout(() => {
+                const shimOsc = audioCtx.createOscillator();
+                const shimGain = audioCtx.createGain();
+                shimOsc.type = 'sine';
+                shimOsc.frequency.setValueAtTime(2200, audioCtx.currentTime);
+                shimOsc.frequency.linearRampToValueAtTime(1800, audioCtx.currentTime + 0.4);
+
+                shimGain.gain.setValueAtTime(0.08, audioCtx.currentTime);
+                shimGain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.5);
+
+                shimOsc.connect(shimGain);
+                shimGain.connect(audioCtx.destination);
+                shimOsc.start();
+                shimOsc.stop(audioCtx.currentTime + 0.5);
+            }, 300); // 延遲 300ms 觸發
+        }
+
+        // 1. 普通擊球音效 (清脆的上揚音)
+        function playNormalHitSound() {
+            if (!audioCtx) return;
+            const osc = audioCtx.createOscillator();
+            const gainNode = audioCtx.createGain();
+            
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(350, audioCtx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(700, audioCtx.currentTime + 0.08);
+            
+            gainNode.gain.setValueAtTime(0.25, audioCtx.currentTime);
+            gainNode.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.08);
+            
+            osc.connect(gainNode);
+            gainNode.connect(audioCtx.destination);
+            
+            osc.start();
+            osc.stop(audioCtx.currentTime + 0.08);
+        }
+
+        // 2. 無效擊球音效 (低沉短促的消音)
+        function playInvalidHitSound() {
+            if (!audioCtx) return;
+            const osc = audioCtx.createOscillator();
+            const gainNode = audioCtx.createGain();
+            
+            osc.type = 'sawtooth';
+            osc.frequency.setValueAtTime(120, audioCtx.currentTime);
+            osc.frequency.linearRampToValueAtTime(50, audioCtx.currentTime + 0.15);
+            
+            gainNode.gain.setValueAtTime(0.2, audioCtx.currentTime);
+            gainNode.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.15);
+            
+            osc.connect(gainNode);
+            gainNode.connect(audioCtx.destination);
+            
+            osc.start();
+            osc.stop(audioCtx.currentTime + 0.15);
+        }
+
+        // 3. 暴擊得分音效 (復古雙音階大上揚)
+        function playCritSound() {
+            if (!audioCtx) return;
+            const now = audioCtx.currentTime;
+            
+            const playSubNote = (freq, startTime, duration) => {
+                const osc = audioCtx.createOscillator();
+                const gainNode = audioCtx.createGain();
+                const filter = audioCtx.createBiquadFilter();
+                
+                osc.type = 'sawtooth';
+                filter.type = 'lowpass';
+                filter.frequency.setValueAtTime(1200, now);
+                
+                osc.frequency.setValueAtTime(freq, startTime);
+                osc.frequency.exponentialRampToValueAtTime(freq * 1.5, startTime + duration);
+                
+                gainNode.gain.setValueAtTime(0.2, startTime);
+                gainNode.gain.exponentialRampToValueAtTime(0.001, startTime + duration);
+                
+                osc.connect(filter);
+                filter.connect(gainNode);
+                gainNode.connect(audioCtx.destination);
+                
+                osc.start(startTime);
+                osc.stop(startTime + duration);
+            };
+
+            playSubNote(180, now, 0.1);
+            playSubNote(320, now + 0.06, 0.12);
+            playSubNote(640, now + 0.12, 0.2);
+        }
+
+        // 4. 滿屏 67 終極華麗音效 (極速大和弦琶音 + 低音鼓爆發)
+        function play67MegaSound() {
+            if (!audioCtx) return;
+            const now = audioCtx.currentTime;
+
+            // 華麗星光上行音階 (C大調完美和弦)
+            const freqs = [261.63, 329.63, 392.00, 523.25, 659.25, 783.99, 1046.50, 1318.51];
+            freqs.forEach((f, idx) => {
+                const playDelay = idx * 0.07;
+                const osc = audioCtx.createOscillator();
+                const gainNode = audioCtx.createGain();
+                
+                // 混合 Sine 波與 Triangle 波達到清脆空靈又溫和的音色
+                osc.type = idx % 2 === 0 ? 'sine' : 'triangle';
+                osc.frequency.setValueAtTime(f, now + playDelay);
+                
+                // 增加顫音 (Vibrato)
+                const vibrato = audioCtx.createOscillator();
+                const vibratoGain = audioCtx.createGain();
+                vibrato.frequency.value = 10; // 10Hz 顫動
+                vibratoGain.gain.value = 8;
+                vibrato.connect(vibratoGain);
+                vibratoGain.connect(osc.frequency);
+                
+                gainNode.gain.setValueAtTime(0.15, now + playDelay);
+                gainNode.gain.exponentialRampToValueAtTime(0.001, now + playDelay + 0.7);
+                
+                osc.connect(gainNode);
+                gainNode.connect(audioCtx.destination);
+                
+                vibrato.start(now + playDelay);
+                osc.start(now + playDelay);
+                
+                vibrato.stop(now + playDelay + 0.7);
+                osc.stop(now + playDelay + 0.7);
+            });
+
+            // 搭配一個厚重的電子低音轟鳴 (Boom) 增加爆發層次
+            const boomOsc = audioCtx.createOscillator();
+            const boomGain = audioCtx.createGain();
+            boomOsc.type = 'sine';
+            boomOsc.frequency.setValueAtTime(130, now);
+            boomOsc.frequency.exponentialRampToValueAtTime(20, now + 0.6);
+            
+            boomGain.gain.setValueAtTime(0.4, now);
+            boomGain.gain.exponentialRampToValueAtTime(0.001, now + 0.6);
+            
+            boomOsc.connect(boomGain);
+            boomGain.connect(audioCtx.destination);
+            
+            boomOsc.start(now);
+            boomOsc.stop(now + 0.6);
+        }
+
+        // MediaPipe 手部骨架連線定義
+        const HAND_CONNECTIONS = [
+            [0, 1], [1, 2], [2, 3], [3, 4], // 大拇指
+            [0, 5], [5, 6], [6, 7], [7, 8], // 食指
+            [5, 9], [9, 10], [10, 11], [11, 12], // 中指
+            [9, 13], [13, 14], [14, 15], [15, 16], // 無名指
+            [13, 17], [0, 17], [17, 18], [18, 19], [19, 20] // 小拇指與掌根
+        ];
+
+        // 輔支函式：計算點到線段的最近點與距離平方
+        function getClosestPointOnSegment(p, v, w) {
+            let l2 = (v.x - w.x)**2 + (v.y - w.y)**2;
+            if (l2 === 0) return { x: v.x, y: v.y, distSq: (p.x - v.x)**2 + (p.y - v.y)**2 };
+            let t = ((p.x - v.x) * (w.x - v.x) + (p.y - v.y) * (w.y - v.y)) / l2;
+            t = Math.max(0, Math.min(1, t));
+            const closestX = v.x + t * (w.x - v.x);
+            const closestY = v.y + t * (w.y - v.y);
+            return {
+                x: closestX,
+                y: closestY,
+                distSq: (p.x - closestX)**2 + (p.y - closestY)**2
+            };
+        }
+
+        // 調整畫布大小
+        function resizeCanvas() {
+            canvasElement.width = window.innerWidth;
+            canvasElement.height = window.innerHeight;
+            
+            // 設定得分線在畫面高度的 35% 處
+            targetHeightY = canvasElement.height * 0.35;
+            
+            if(gameState === 'MENU' && balls.length > 0) {
+                balls[0].x = canvasElement.width / 2;
+            }
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        function createParticles(x, y, color, count = 15) {
+            for(let i=0; i<count; i++) {
+                particles.push({
+                    x: x, y: y,
+                    vx: (Math.random() - 0.5) * 15,
+                    vy: (Math.random() - 0.5) * 15,
+                    life: 1,
+                    color: color,
+                    type: 'circle',
+                    size: Math.random() * 6 + 2
+                });
+            }
+        }
+
+        function drawParticles() {
+            for(let i = particles.length - 1; i >= 0; i--) {
+                let p = particles[i];
+                p.x += p.vx;
+                p.y += p.vy;
+                
+                // 文字粒子套用重力與旋轉效果，並減緩消失速度
+                if (p.type === 'text') {
+                    p.vy += 0.8; 
+                    p.rotation += p.rotationSpeed;
+                    p.life -= 0.015; 
+                } else {
+                    p.life -= 0.03;
+                }
+
+                if(p.life <= 0) {
+                    particles.splice(i, 1);
+                    continue;
+                }
+                
+                // 確保透明度不超過 1
+                canvasCtx.globalAlpha = Math.max(0, Math.min(1, p.life));
+                canvasCtx.fillStyle = p.color;
+                
+                if (p.type === 'text') {
+                    canvasCtx.save();
+                    canvasCtx.translate(p.x, p.y);
+                    canvasCtx.rotate(p.rotation);
+                    canvasCtx.font = `900 ${p.size}px 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif`;
+                    canvasCtx.textAlign = "center";
+                    canvasCtx.textBaseline = "middle";
+                    
+                    // 加上白色描邊讓滿屏的數字更有立體感與層次
+                    canvasCtx.lineWidth = p.size * 0.1;
+                    canvasCtx.strokeStyle = 'white';
+                    canvasCtx.strokeText(p.text, 0, 0);
+                    canvasCtx.fillText(p.text, 0, 0);
+                    
+                    canvasCtx.restore();
+                } else {
+                    canvasCtx.beginPath();
+                    canvasCtx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+                    canvasCtx.fill();
+                }
+            }
+            canvasCtx.globalAlpha = 1.0;
+
+            // 繪製浮動文字 (例如暴擊字幕)
+            for (let i = floatingTexts.length - 1; i >= 0; i--) {
+                let ft = floatingTexts[i];
+                ft.y += ft.vy;
+                ft.life -= 0.015;
+                
+                if (ft.life <= 0) {
+                    floatingTexts.splice(i, 1);
+                    continue;
+                }
+                
+                canvasCtx.globalAlpha = Math.max(0, ft.life);
+                canvasCtx.save();
+                canvasCtx.translate(ft.x, ft.y);
+                
+                // 暴擊字體震動效果
+                const shakeX = (Math.random() - 0.5) * 6 * ft.life;
+                const shakeY = (Math.random() - 0.5) * 6 * ft.life;
+                
+                canvasCtx.fillStyle = ft.color;
+                canvasCtx.font = `900 ${ft.size}px 'Segoe UI', Tahoma, sans-serif`;
+                canvasCtx.textAlign = "center";
+                canvasCtx.textBaseline = "middle";
+                
+                canvasCtx.lineWidth = ft.size * 0.15;
+                canvasCtx.strokeStyle = 'white';
+                canvasCtx.strokeText(ft.text, shakeX, shakeY);
+                canvasCtx.fillText(ft.text, shakeX, shakeY);
+                
+                canvasCtx.restore();
+            }
+            canvasCtx.globalAlpha = 1.0;
+        }
+
+        function triggerCritEffect(x, y, bonusScore) {
+            // 播放暴擊音效
+            playCritSound();
+
+            // 暴擊浮動字
+            floatingTexts.push({
+                x: x,
+                y: y - 30,
+                vy: -2,
+                life: 1.5,
+                text: `暴擊 +${bonusScore}!`,
+                size: 55,
+                color: '#ef4444' // 紅色
+            });
+            
+            // 暴擊大粒子特效
+            for (let i = 0; i < 40; i++) {
+                particles.push({
+                    x: x, y: y,
+                    vx: (Math.random() - 0.5) * 35,
+                    vy: (Math.random() - 0.5) * 35,
+                    life: 1 + Math.random(),
+                    color: ['#ef4444', '#fbbf24', '#ffffff'][Math.floor(Math.random() * 3)],
+                    type: 'circle',
+                    size: Math.random() * 8 + 4
+                });
+            }
+        }
+
+        function trigger67Effect() {
+            // 播放最華麗的滿屏 67 終極音效
+            play67MegaSound();
+
+            // 觸發全螢幕白光閃爍
+            flashAlpha = 1;
+
+            // 滿屏大特效 (噴發 150 個旋轉的 "67" 文字，已優化效能)
+            for (let i = 0; i < 150; i++) {
+                particles.push({
+                    x: canvasElement.width / 2 + (Math.random() - 0.5) * 100, // 從畫面中央炸開
+                    y: canvasElement.height / 2,
+                    vx: (Math.random() - 0.5) * 50, // 爆發的水平速度
+                    vy: (Math.random() - 0.5) * 50 - 15, // 爆發的垂直速度 (帶有一點向上衝的感覺)
+                    life: 1.5 + Math.random() * 2, // 存活時間更長
+                    color: ['#fbbf24', '#ef4444', '#10b981', '#3b82f6', '#a855f7', '#ec4899', '#06b6d4'][Math.floor(Math.random() * 7)],
+                    type: 'text',
+                    text: '67',
+                    size: Math.random() * 60 + 30, // 隨機大小 30px ~ 90px
+                    rotation: Math.random() * Math.PI * 2,
+                    rotationSpeed: (Math.random() - 0.5) * 0.5 // 隨機旋轉速度
+                });
+            }
+            
+            // 額外召喚寫著 67 的球
+            balls.push({
+                x: canvasElement.width / 2,
+                y: -100, // 從畫面更上方掉落
+                vx: (Math.random() > 0.5 ? 1 : -1) * 3,
+                vy: 5,
+                radius: 50, // 比普通球大一點點
+                color: '#ef4444', // 紅色
+                canScore: false,
+                text: '67'
+            });
+        }
+
+        function resetGame() {
+            score = 0;
+            scoreDisplay.innerText = score;
+            hasTriggered67 = false;
+            
+            // 重置物理難度
+            currentGravity = 0.4;
+            terminalVelocity = 20;
+
+            // 初始化第一顆球
+            balls = [{
+                x: canvasElement.width / 2,
+                y: -50,
+                vx: (Math.random() > 0.5 ? 1 : -1) * (Math.random() * 3 + 2),
+                vy: 5,
+                radius: 40,
+                color: '#fbbf24',
+                canScore: false,
+                wallBounced: false, // 記錄是否撞牆
+                isCritEligible: false, // 記錄是否具備暴擊資格
+                text: null
+            }];
+            
+            particles = [];
+            floatingTexts = [];
+            gameState = 'PLAYING';
+            
+            menuUI.classList.add('hidden');
+            loadingUI.classList.add('hidden');
+            gameoverUI.classList.add('hidden');
+            hudUI.classList.remove('hidden');
+        }
+
+        function gameOver() {
+            gameState = 'GAMEOVER';
+            
+            // 處理龍虎榜
+            highScores.push(score);
+            highScores.sort((a, b) => b - a); // 降序排列
+            highScores = highScores.slice(0, 3); // 取前三名
+            localStorage.setItem('arJugglingHighScores', JSON.stringify(highScores));
+            updateLeaderboardUI();
+            
+            finalScoreDisplay.innerText = score;
+            hudUI.classList.add('hidden');
+            gameoverUI.classList.remove('hidden');
+        }
+
+        // MediaPipe 結果回調函式 (每一影格執行)
+        function onResults(results) {
+            // 如果是第一次獲得結果，代表模型載入完畢，開始遊戲
+            if (gameState === 'LOADING') {
+                isModelLoaded = true;
+                // 如果開屏動畫還在播放，則等待動畫結束後再 resetGame
+                if (!isSplashActive) {
+                    resetGame();
+                }
+            }
+
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+
+            // 1. 繪製並左右反轉視訊背景 (像照鏡子一樣)
+            canvasCtx.save();
+            canvasCtx.scale(-1, 1);
+            canvasCtx.translate(-canvasElement.width, 0);
+            if (results.image) {
+                // 將影像拉伸填滿畫布
+                canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+            }
+            canvasCtx.restore();
+
+            // 加上暗色遮罩，讓遊戲物件更清楚
+            canvasCtx.fillStyle = 'rgba(0, 0, 0, 0.4)';
+            canvasCtx.fillRect(0, 0, canvasElement.width, canvasElement.height);
+
+            if (gameState === 'PLAYING') {
+                // --- 物理更新 ---
+                let isGameOver = false;
+
+                for (let i = balls.length - 1; i >= 0; i--) {
+                    let ball = balls[i];
+                    ball.x += ball.vx;
+                    ball.y += ball.vy;
+                    ball.vy += currentGravity;
+                    if (ball.vy > terminalVelocity) ball.vy = terminalVelocity;
+
+                    // 邊界反彈 (左右)
+                    if (ball.x - ball.radius < 0) {
+                        ball.x = ball.radius;
+                        ball.vx *= -0.8;
+                        ball.wallBounced = true; // 標記已撞過牆
+                    } else if (ball.x + ball.radius > canvasElement.width) {
+                        canvasCtx.fillStyle = 'rgba(255, 255, 255, 0.1)';
+                        ball.x = canvasElement.width - ball.radius;
+                        ball.vx *= -0.8;
+                        ball.wallBounced = true; // 標記已撞過牆
+                    }
+
+                    // 掉落底部 = 遊戲結束 (任何一顆球掉落都算輸)
+                    if (ball.y > canvasElement.height + ball.radius) {
+                        isGameOver = true;
+                    }
+
+                    // --- 得分判定 ---
+                    if (ball.canScore && (ball.y < targetHeightY) && ball.vy < 0) {
+                        ball.canScore = false; 
+                        
+                        // 判斷是否為暴擊得分
+                        if (ball.isCritEligible) {
+                            ball.isCritEligible = false;
+                            // 暴擊額外加 6 或 7 分
+                            let critBonus = Math.random() > 0.5 ? 6 : 7;
+                            score += critBonus;
+                            triggerCritEffect(ball.x, targetHeightY, critBonus);
+                        } else {
+                            // 一般向上越線得分
+                            score++;
+                            // 越線得分特效 (跟隨球的顏色)
+                            createParticles(ball.x, targetHeightY, ball.color, 40);
+                        }
+                        
+                        scoreDisplay.innerText = score;
+                        
+                        // 難度增加
+                        currentGravity = 0.4 + (score * 0.02);
+                        terminalVelocity = 20 + (score * 0.5);
+
+                        // 觸發滿屏特效與額外球 (分數大於或等於67分且尚未觸發過)
+                        if (score >= 67 && !hasTriggered67) {
+                            hasTriggered67 = true;
+                            trigger67Effect();
+                        }
+                    }
+                }
+
+                if (isGameOver) {
+                    gameOver();
+                    return;
+                }
+
+                // --- 繪製得分線 ---
+                canvasCtx.beginPath();
+                canvasCtx.moveTo(0, targetHeightY);
+                canvasCtx.lineTo(canvasElement.width, targetHeightY);
+                canvasCtx.strokeStyle = 'rgba(255, 215, 0, 0.4)'; // 半透明金黃色
+                canvasCtx.lineWidth = 3;
+                canvasCtx.setLineDash([15, 15]); // 虛線效果
+                canvasCtx.stroke();
+                canvasCtx.setLineDash([]); // 恢復實線供後續繪圖使用
+                
+                // 得分線文字標示
+                canvasCtx.fillStyle = 'rgba(255, 215, 0, 0.6)';
+                canvasCtx.font = "bold 20px sans-serif";
+                canvasCtx.textAlign = "left";
+                canvasCtx.fillText("↑ 越過此線得分 ↑", 20, targetHeightY - 10);
+
+                // --- 偵測手部碰撞 ---
+                // 重置所有球的被擊中狀態，避免同一幀內被雙手重複判定
+                balls.forEach(b => b.hitThisFrame = false);
+
+                if (results.multiHandLandmarks) {
+                    for (const landmarks of results.multiHandLandmarks) {
+                        
+                        // 1. 將這隻手的所有關節點轉換為螢幕座標
+                        const mappedPoints = landmarks.map(lm => ({
+                            x: (1 - lm.x) * canvasElement.width,
+                            y: lm.y * canvasElement.height
+                        }));
+
+                        // 2. 繪製發光的骨架連線
+                        canvasCtx.lineWidth = 4;
+                        canvasCtx.strokeStyle = 'rgba(0, 255, 255, 0.6)';
+                        canvasCtx.lineCap = 'round';
+                        canvasCtx.lineJoin = 'round';
+                        
+                        canvasCtx.beginPath();
+                        HAND_CONNECTIONS.forEach(conn => {
+                            const p1 = mappedPoints[conn[0]];
+                            const p2 = mappedPoints[conn[1]];
+                            // 修正：增加安全防護機制，防範部分點位偵測不完整造成的 undefined 錯誤
+                            if (p1 && p2) {
+                                canvasCtx.moveTo(p1.x, p1.y);
+                                canvasCtx.lineTo(p2.x, p2.y);
+                            }
+                        });
+                        canvasCtx.stroke();
+
+                        // 繪製關節點加強視覺效果
+                        canvasCtx.fillStyle = 'rgba(0, 255, 255, 0.9)';
+                        mappedPoints.forEach(p => {
+                            if (p) {
+                                canvasCtx.beginPath();
+                                canvasCtx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+                                canvasCtx.fill();
+                            }
+                        });
+                        
+                        // 3. 檢查與每顆球的碰撞
+                        for (let ball of balls) {
+                            if (ball.hitThisFrame) continue;
+
+                            let collisionInfo = null;
+                            const hitRadius = ball.radius + 15; // 增加容錯率
+                            
+                            // 檢查每一根骨頭(線段)與球的距離
+                            for (const conn of HAND_CONNECTIONS) {
+                                const p1 = mappedPoints[conn[0]];
+                                const p2 = mappedPoints[conn[1]];
+                                // 修正：增加安全防護機制
+                                if (!p1 || !p2) continue;
+                                
+                                const closest = getClosestPointOnSegment(ball, p1, p2);
+                                if (closest.distSq < hitRadius * hitRadius) {
+                                    collisionInfo = closest;
+                                    break;
+                                }
+                            }
+
+                            if (collisionInfo) {
+                                ball.hitThisFrame = true;
+                                
+                                // 取線段上最靠近球的點當作擊球點
+                                const hitY = collisionInfo.y;
+                                
+                                // 將球往上頂 (防止卡在手裡面)
+                                ball.y = hitY - ball.radius - 5;
+
+                                // ✅ 判斷是否在有效區域 (分數線以下) 擊球
+                                if (hitY > targetHeightY) {
+                                    // 在虛線下方擊球，獲得挑戰得分線的資格
+                                    ball.canScore = true;
+                                    
+                                    // 繼承撞牆狀態，取得暴擊資格
+                                    if (ball.wallBounced) {
+                                        ball.isCritEligible = true;
+                                    }
+                                    ball.wallBounced = false; // 重置撞牆狀態，避免下次擊打無限繼承
+                                    
+                                    if (ball.isCritEligible) {
+                                        // 處於暴擊預備狀態，發出特殊粉紅光效
+                                        createParticles(ball.x, ball.y + ball.radius, '#ec4899', 30);
+                                        // 暴擊擊打前可以加入一點特殊預備聲，這裡我們依然用 normal hit 但更亮
+                                        playNormalHitSound();
+                                    } else {
+                                        // 一般有效擊中特效 (綠色) & 音效
+                                        createParticles(ball.x, ball.y + ball.radius, '#10b981', 30); 
+                                        playNormalHitSound();
+                                    }
+                                } else {
+                                    // 在虛線上方擊球，取消得分資格與暴擊資格
+                                    ball.canScore = false;
+                                    ball.isCritEligible = false;
+                                    ball.wallBounced = false;
+                                    createParticles(ball.x, ball.y + ball.radius, '#9ca3af', 20); // 無效擊中特效 (灰色)
+                                    
+                                    // 播放無效低音
+                                    playInvalidHitSound();
+                                }
+                                
+                                // 擊球反彈力量
+                                let hitPower = 15 + (score * 0.3);
+                                if (hitPower > 32) hitPower = 32;
+                                ball.vy = -hitPower;
+                                
+                                // 給予隨機的水平速度
+                                const baseHorizontalSpeed = 3 + (score * 0.15);
+                                ball.vx = (Math.random() > 0.5 ? 1 : -1) * (Math.random() * 5 + baseHorizontalSpeed);
+                            }
+                        }
+                    }
+                }
+
+                // --- 繪製所有球 ---
+                for (let ball of balls) {
+                    canvasCtx.beginPath();
+                    canvasCtx.arc(ball.x, ball.y, ball.radius, 0, Math.PI * 2);
+                    
+                    // 創建球的漸層光暈
+                    let gradient = canvasCtx.createRadialGradient(ball.x, ball.y, 0, ball.x, ball.y, ball.radius);
+                    gradient.addColorStop(0, '#fff');
+                    gradient.addColorStop(0.5, ball.color);
+                    gradient.addColorStop(1, '#b45309');
+                    
+                    canvasCtx.fillStyle = gradient;
+                    canvasCtx.fill();
+                    canvasCtx.lineWidth = 4;
+                    canvasCtx.strokeStyle = 'rgba(255, 255, 255, 0.8)';
+                    canvasCtx.stroke();
+
+                    // 如果球上有文字 (例如 67)，將文字繪製在中央
+                    if (ball.text) {
+                        canvasCtx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+                        canvasCtx.font = "900 45px 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif";
+                        canvasCtx.textAlign = "center";
+                        canvasCtx.textBaseline = "middle";
+                        canvasCtx.fillText(ball.text, ball.x, ball.y);
+                    }
+                }
+
+                // 繪製粒子
+                drawParticles();
+
+                // 繪製全螢幕閃光效果
+                if (flashAlpha > 0) {
+                    canvasCtx.fillStyle = `rgba(255, 255, 255, ${flashAlpha})`;
+                    canvasCtx.fillRect(0, 0, canvasElement.width, canvasElement.height);
+                    flashAlpha -= 0.04; // 閃光消退速度
+                }
+            }
+        }
+
+        // 初始化 MediaPipe 手部追蹤
+        const hands = new Hands({locateFile: (file) => {
+            return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+        }});
+        hands.setOptions({
+            maxNumHands: 2,
+            modelComplexity: 1, // 0或1，1比較準確
+            minDetectionConfidence: 0.6,
+            minTrackingConfidence: 0.6
+        });
+        hands.onResults(onResults);
+
+        // 初始化相機
+        const camera = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({image: videoElement});
+            },
+            width: 1280,
+            height: 720
+        });
+
+        // 點擊事件啟用 Audio (瀏覽器安全性機制：必須透過使用者手勢解鎖 Audio)
+        window.addEventListener('click', initAudio, { once: false });
+        window.addEventListener('touchstart', initAudio, { once: false });
+
+        // 按鈕事件綁定
+        document.getElementById('start-btn').addEventListener('click', () => {
+            initAudio();
+            menuUI.classList.add('hidden');
+            loadingUI.classList.remove('hidden');
+            gameState = 'LOADING';
+            
+            camera.start().catch(err => {
+                // 用自訂 UI 代替 alert() 以保證在 iframe 下的完美運作
+                const errorModal = document.createElement('div');
+                errorModal.className = 'fixed inset-0 z-[200] flex items-center justify-center bg-black bg-opacity-80 p-4';
+                errorModal.innerHTML = `
+                    <div class="glass-panel p-8 max-w-sm w-full text-center">
+                        <h3 class="text-xl font-bold text-red-500 mb-2">相機啟動失敗</h3>
+                        <p class="text-sm text-gray-300 mb-6">無法取得攝影機權限，請確認瀏覽器已允許使用相機，並重新整理頁面。</p>
+                        <button onclick="this.parentElement.parentElement.remove()" class="bg-red-500 hover:bg-red-600 text-white font-bold py-2 px-6 rounded-full">確定</button>
+                    </div>
+                `;
+                document.body.appendChild(errorModal);
+                
+                loadingUI.classList.add('hidden');
+                menuUI.classList.remove('hidden');
+                gameState = 'MENU';
+            });
+        });
+
+        document.getElementById('restart-btn').addEventListener('click', () => {
+            initAudio();
+            gameoverUI.classList.add('hidden'); // 先隱藏結算畫面
+            playSplashScreen(() => {
+                resetGame(); // 動畫播放完畢後再重置遊戲
+            });
+        });
+
+        // 開屏動畫播放函式
+        function playSplashScreen(onComplete) {
+            isSplashActive = true;
+            const splash = document.getElementById('splash-screen');
+            splash.classList.remove('hidden');
+            
+            // 強制重繪以確保 CSS 動畫生效
+            requestAnimationFrame(() => {
+                splash.style.opacity = '1';
+            });
+
+            // 觸發開場震撼音效 (有 interaction 解鎖後即可完美發聲)
+            playSplashIntroSound();
+
+            // 顯示更長的時間 (3.5秒) 後淡出
+            setTimeout(() => {
+                splash.style.opacity = '0';
+                setTimeout(() => {
+                    splash.classList.add('hidden');
+                    isSplashActive = false;
+                    if (onComplete) onComplete();
+                }, 1000); // 與 CSS duration-1000 的時間一致
+            }, 3500);
+        }
+
+        // 頁面載入邏輯：自動播放動畫與啟動相機
+        window.addEventListener('load', () => {
+            playSplashScreen(() => {
+                // 動畫結束後，如果相機已經載入完畢，則直接開始遊戲
+                if (gameState === 'LOADING' && isModelLoaded) {
+                    resetGame();
+                }
+            });
+
+            // 預設開啟遊戲時，直接請求相機權限 (進入 LOADING 狀態)
+            menuUI.classList.add('hidden');
+            loadingUI.classList.remove('hidden');
+            gameState = 'LOADING';
+            
+            camera.start().catch(err => {
+                // 若瀏覽器安全限制阻擋自動播放，則退回選單，讓使用者手動點擊按鈕
+                console.warn("Auto-start camera blocked by browser.", err);
+                loadingUI.classList.add('hidden');
+                menuUI.classList.remove('hidden');
+                gameState = 'MENU';
+            });
+        });
+
+    </script>
 </body>
 </html>
